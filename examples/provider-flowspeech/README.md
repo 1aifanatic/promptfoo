@@ -15,7 +15,11 @@ API access requires an eligible paid FlowSpeech subscription. FlowSpeech reserve
 
 Set `voiceName` and `timeoutMs` in the provider config. This minimal example supports one speaker. It polls no faster than five seconds and honors a longer numeric `Retry-After`. It surfaces HTTP and terminal job errors and disables scheduler retries, including after a polling or download HTTP 429, to avoid submitting another paid job.
 
-To resume after a lost response, rerun only the same test with unchanged text and voice. Set `config.requestId` under the provider to the UUID in `response.metadata.requestId` for that result. If you may stop the process before it writes `results.json`, generate and save a UUID before running the example and set `config.requestId` to it. Remove the override for new recordings so each gets a fresh ID.
+To recover a lost response or failed download, copy the affected result's `response.metadata.requestId` from `results.json` into the provider's `config.requestId`. Run the `eval` command above again with only that test and the original text and voice.
+
+By default, `promptfoo retry <evalId>` and `promptfoo eval --retry-errors` use the saved configuration. They ignore a request ID added to the YAML after the error and can start another paid recording.
+
+If you may stop the process before it writes `results.json`, generate and save a UUID before running the example and set `config.requestId` to it. Remove the override for new recordings so each gets a fresh ID.
 
 Stopping or timing out stops local polling; it does not cancel the server job. Inspect that job before starting another recording. The provider sends credentials only to the API and downloads the result without an authorization header. Use non-sensitive text. Anyone with the FlowSpeech result link can download the recording.
 
