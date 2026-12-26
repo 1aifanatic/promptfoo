@@ -1,30 +1,34 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions';
 
 import type { Assertion } from '../../src/types';
 
 const loadDatabase = vi.hoisted(() => vi.fn());
 
-vi.mock('natural', () => ({
-  PorterStemmer: {
-    stem(word: string) {
-      const stems: Record<string, string> = { cats: 'cat', running: 'run' };
-      return stems[word] ?? word;
-    },
-  },
-  WordNet: class {
-    constructor() {
-      loadDatabase();
-    }
+class MockWordNet {
+  constructor() {
+    loadDatabase();
+  }
 
-    lookup(word: string, callback: (records: { synonyms: string[] }[]) => void) {
-      const synonyms: Record<string, string[]> = {
-        feline: ['cat', 'house_cat'],
-        canine: ['dog'],
-      };
-      callback(synonyms[word] ? [{ synonyms: synonyms[word] }] : []);
-    }
-  },
+  lookup(word: string, callback: (records: { synonyms: string[] }[]) => void) {
+    const synonyms: Record<string, string[]> = {
+      feline: ['cat', 'house_cat'],
+      canine: ['dog'],
+    };
+    callback(synonyms[word] ? [{ synonyms: synonyms[word] }] : []);
+  }
+}
+
+vi.mock('../../src/util/optionalPackage', () => ({
+  loadOptionalPackage: (_name: string, _range: string, path: string) =>
+    path === './stemmers/porter_stemmer'
+      ? {
+          stem(word: string) {
+            const stems: Record<string, string> = { cats: 'cat', running: 'run' };
+            return stems[word] ?? word;
+          },
+        }
+      : { WordNet: MockWordNet },
 }));
 
 interface MeteorOptions {
@@ -48,21 +52,22 @@ function score(
 }
 
 describe('METEOR matching', () => {
-  // Prime the lazy mock before the multiple-reference case can import it concurrently.
-  beforeAll(() => score('cat', 'cat'));
   beforeEach(() => loadDatabase.mockReset());
   afterEach(() => loadDatabase.mockReset());
 
-  it('reports missing WordNet data when Natural loads but its constructor fails', async () => {
+  it('trims trailing periods but preserves long runs inside words', async () => {
+    const word = `a${'.'.repeat(100_000)}b`;
+    expect((await score(`${word}...`, word)).pass).toBe(true);
+    expect((await score(word, 'ab')).pass).toBe(false);
+  });
+
+  it('preserves the missing WordNet data error when Natural is installed', async () => {
+    const failure = new Error("Cannot find module 'wordnet-db'");
     loadDatabase.mockImplementationOnce(() => {
-      throw new Error("Cannot find module 'wordnet-db'");
+      throw failure;
     });
 
-    await expect(score('feline', 'cat')).resolves.toMatchObject({
-      pass: false,
-      score: 0,
-      reason: expect.stringContaining('npm install natural'),
-    });
+    await expect(score('feline', 'cat')).rejects.toBe(failure);
   });
 
   it.each([
@@ -180,8 +185,7 @@ describe('bounded METEOR reference scoring', () => {
   );
 
   it('stops synonym lookups once all reference words are matched', async () => {
-    const { WordNet } = await import('natural');
-    const lookup = vi.spyOn(WordNet.prototype, 'lookup');
+    const lookup = vi.spyOn(MockWordNet.prototype, 'lookup');
     await score('cat cat', 'cat');
     expect(lookup).not.toHaveBeenCalled();
     await score('dog feline', 'cat');
@@ -189,17 +193,18 @@ describe('bounded METEOR reference scoring', () => {
   });
 
   it('bounds concurrent WordNet lookups across references', async () => {
-    const { WordNet } = await import('natural');
     let active = 0;
     let maximum = 0;
-    const lookup = vi.spyOn(WordNet.prototype, 'lookup').mockImplementation((_word, callback) => {
-      active++;
-      maximum = Math.max(maximum, active);
-      setImmediate(() => {
-        active--;
-        callback([]);
+    const lookup = vi
+      .spyOn(MockWordNet.prototype, 'lookup')
+      .mockImplementation((_word, callback) => {
+        active++;
+        maximum = Math.max(maximum, active);
+        setImmediate(() => {
+          active--;
+          callback([]);
+        });
       });
-    });
     const result = await score('candidate', Array<string>(100).fill('unrelated'));
     expect(result.score).toBe(0);
     expect(lookup).toHaveBeenCalledTimes(100);
